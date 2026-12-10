@@ -293,6 +293,31 @@ if [ -z "$systemd_version" ] || [ "$systemd_version" = "(none)" ] \
     done
 fi
 
+# DNS-over-QUIC (enabled by Debian from 1.26.3-1) needs libngtcp2's OpenSSL
+# helper and OpenSSL 3.5 or newer. Ubuntu 24.04 has OpenSSL 3.0 and no such
+# package, so build without DNS-over-QUIC there, as Debian did until 1.26.2.
+apt_candidate() {
+    apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" && $2 != "(none)" { print $2; exit }'
+}
+if grep -q 'libngtcp2' "$SRCDIR/debian/control" && [ -z "$(apt_candidate libngtcp2-crypto-ossl-dev)" ]; then
+    # Remove the entries from the source stanza's Build-Depends only.
+    perl -0777 -i -pe '
+        my ($src, $rest) = split /\n\n/, $_, 2;
+        for my $p (qw(libngtcp2-crypto-ossl-dev libngtcp2-dev)) {
+            $src =~ s/(?<![\w.+-])\Q$p\E(?:\s*(?:\([^)]*\)|\[[^\]]*\]|<[^>]*>))*\s*,?//g;
+        }
+        $src =~ s/^[ \t]+\n//mg;
+        $_ = defined $rest ? "$src\n\n$rest" : $src;
+    ' "$SRCDIR/debian/control"
+    sed -Ei -e '/^[[:space:]]*--with-libngtcp2(=[^[:space:]]*)?[[:space:]]*\\?[[:space:]]*$/d' \
+            -e 's/[[:space:]]--with-libngtcp2(=[^[:space:]]*)?//g' "$SRCDIR/debian/rules"
+    if awk 'BEGIN { RS = "" } NR == 1' "$SRCDIR/debian/control" | grep -q 'libngtcp2' \
+            || grep -q -- '--with-libngtcp2' "$SRCDIR/debian/rules"; then
+        die "could not remove DNS-over-QUIC (libngtcp2) from Debian's packaging; it needs a manual fix"
+    fi
+    changes+=("Build without DNS-over-QUIC: it needs OpenSSL 3.5 and libngtcp2-crypto-ossl, which Ubuntu $VERSION_ID does not have.")
+fi
+
 for f in "$SRCDIR"/debian/*sysusers; do
     [ -f "$f" ] || continue
     log "debian/$(basename "$f"):"
